@@ -259,10 +259,14 @@ export default function RecordatoriosScreen({ route }) {
     const ahora = new Date();
     const fechaBase = new Date(fecha);
     
-    // 🚨 FIX LÓGICO: Erradicamos el auto-ajuste de 15 segundos.
-    // Exigimos que el agricultor programe una hora en el futuro real.
-    if (fechaBase.getTime() <= ahora.getTime()) {
-        return Alert.alert("Hora inválida", "La fecha y hora seleccionadas ya pasaron. Por favor, ajusta el reloj a un momento futuro.");
+    // 🚨 FIX LÓGICO & UX: Validar que la fecha no solo esté en el futuro, sino que tenga un margen 
+    // mínimo de 1 minuto. Esto evita que la hora expire mientras el usuario oprime el botón.
+    const diffMsInicial = fechaBase.getTime() - ahora.getTime();
+    if (diffMsInicial <= 60000) { 
+        return Alert.alert(
+          "Hora inválida o muy próxima", 
+          "La hora seleccionada ya pasó o está a menos de 1 minuto. Por favor, programa la alarma con al menos 1 minuto de anticipación."
+        );
     }
 
     let intervaloNum = 0;
@@ -281,18 +285,16 @@ export default function RecordatoriosScreen({ route }) {
         const triggerDate = new Date(fechaBase.getTime());
         triggerDate.setDate(triggerDate.getDate() + (i * intervaloNum));
         
-        // Calculamos la diferencia exacta en segundos desde AHORA
-        const diffMsTrig = triggerDate.getTime() - Date.now();
-        const diffSec = Math.floor(diffMsTrig / 1000);
-
-        if (diffSec <= 0) {
+        // Bloqueo final de seguridad: si por alguna razón un ciclo cae en el pasado, se omite.
+        if (triggerDate.getTime() <= Date.now()) {
           continue;
         }
 
-        // 🚨 FIX NATIVO: Pasar 'seconds' exactos al OS en lugar de un objeto Date
+        // 🚨 FIX NATIVO CRÍTICO: Usar el objeto absoluto 'date' en lugar de 'seconds'.
+        // Esto elimina el bug de parsing nativo que causaba que la alarma sonara al instante.
         const triggerObj = Platform.OS === 'android' 
-          ? { seconds: diffSec, channelId: 'default' } 
-          : { seconds: diffSec };
+          ? { date: triggerDate, channelId: 'default' } 
+          : { date: triggerDate };
 
         const id = await Notifications.scheduleNotificationAsync({
           content: {

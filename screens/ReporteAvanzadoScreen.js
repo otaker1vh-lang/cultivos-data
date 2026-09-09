@@ -148,6 +148,7 @@ export default function ReporteAvanzadoScreen() {
   const [variacionesMultiples, setVariacionesMultiples] = useState([]);
   const [cargando, setCargando] = useState(false);
   const [mostrarTabla, setMostrarTabla] = useState(false);
+  const [topEstados, setTopEstados] = useState([]);
 
 useEffect(() => {
     let isMounted = true;
@@ -295,14 +296,9 @@ const procesarTodo = (data) => {
     grouped[id] = { 
       descripcion: entity,
       anio: Number(anio),
-      valorproduccion: 0, 
-      sembrada: 0, 
-      siniestrada: 0, 
-      volumenproduccion: 0, 
-      cosechada: 0, 
-      sumPrecio: 0, 
-      sumPrecioPonderado: 0, 
-      counter: 0 
+      valorproduccion: 0, sembrada: 0, siniestrada: 0, 
+      volumenproduccion: 0, cosechada: 0, 
+      sumPrecio: 0, sumPrecioPonderado: 0, counter: 0 
     };
   };
 
@@ -342,7 +338,9 @@ const procesarTodo = (data) => {
         entity = cultivoItem;
         if (filtros.municipio.length > 0) {
             entity += ` (${municipioItem}, ${estadoItem})`;
-        } else if (filtros.estado.length > 0 && !filtros.estado.includes('Nacional') && !filtros.estado.includes('Todos los estados')) {
+        } else if (filtros.estado.includes('Todos los estados') || (filtros.estado.length > 0 && !filtros.estado.includes('Nacional'))) {
+            // 🚨 FIX BI: Al exigir "Todos los estados", forzamos a concatenar el nombre del estado
+            // para que las 32 entidades no colapsen y se sumen en una sola fila genérica de cultivo.
             entity += ` (${estadoItem})`;
         }
     }
@@ -353,7 +351,6 @@ const procesarTodo = (data) => {
     
     let renderNormalRow = true;
     if (filtros.estado.length > 0) {
-      // 🚨 FIX LÓGICO: Forzar el renderizado iterativo individual si se pide "Todos los estados"
       if (quiereTodosLosEstados) {
         renderNormalRow = true; 
       } else if (esNacionalVsEstatal) {
@@ -391,8 +388,6 @@ const procesarTodo = (data) => {
 
   listaFinal.sort((a, b) => a.descripcion.localeCompare(b.descripcion) || b.anio - a.anio);
 
-  // 🚨 FIX RENDIMIENTO: Optimización O(N) para evitar congelamiento de pantalla (ANR Crash).
-  // Al estar la lista pre-ordenada por descripción y año, el año anterior siempre es el índice siguiente.
   listaFinal = listaFinal.map((curr, idx, arr) => {
     const prev = (arr[idx + 1] && arr[idx + 1].descripcion === curr.descripcion) 
         ? arr[idx + 1] 
@@ -417,16 +412,28 @@ const procesarTodo = (data) => {
       return d.descripcion !== "Nacional"; 
   };
 
-  // FIX: Extraer los años REALES con datos, no los seleccionados ciegamente en el filtro
   const aniosReales = Array.from(new Set(listaFinal.map(d => d.anio))).sort((a, b) => a - b);
   const anioMasRecienteReal = aniosReales.length > 0 ? aniosReales[aniosReales.length - 1] : 0;
 
-  // FIX: Calcular totales usando el año más reciente con datos verificados
   const registrosUltimoAnio = listaFinal.filter(d => d.anio === anioMasRecienteReal && isValidForTotal(d));
   totals.val = registrosUltimoAnio.reduce((s, c) => s + (Number(c.valorproduccion) || 0), 0);
   totals.vol = registrosUltimoAnio.reduce((s, c) => s + (Number(c.volumenproduccion) || 0), 0);
   totals.sem = registrosUltimoAnio.reduce((s, c) => s + (Number(c.sembrada) || 0), 0);
   totals.cos = registrosUltimoAnio.reduce((s, c) => s + (Number(c.cosechada) || 0), 0);
+
+  // 🚨 NUEVO: Motor analítico para Top 3 Estados Productores
+  const dataUltimoAnio = data.filter(d => Number(d.anio) === anioMasRecienteReal && d.nomestado !== "Nacional");
+  const estadosAgrupados = {};
+  dataUltimoAnio.forEach(d => {
+      const est = d.nomestado || "Desconocido";
+      if(!estadosAgrupados[est]) estadosAgrupados[est] = 0;
+      estadosAgrupados[est] += (Number(d.volumenproduccion) || 0);
+  });
+  const top3Estados = Object.keys(estadosAgrupados)
+      .map(est => ({ estado: est, volumen: estadosAgrupados[est] }))
+      .sort((a, b) => b.volumen - a.volumen)
+      .slice(0, 3);
+  setTopEstados(top3Estados);
 
   if (aniosReales.length > 1) {
     const anioIni = aniosReales[0];
@@ -710,6 +717,19 @@ const procesarTodo = (data) => {
                         <View style={styles.summaryItem}><Text style={styles.summaryLabel}>VALOR TOTAL</Text><Text style={styles.summaryValueMoney}>{formatMoney(resumenGeneral.val)}</Text></View>
                         <View style={styles.summaryItem}><Text style={styles.summaryLabel}>SUP. SEMBRADA</Text><Text style={styles.summaryValue}>{formatNum(resumenGeneral.sem)} Ha</Text></View>
                     </View>
+
+                    {/* 🚨 NUEVA UI: Top Estados Productores */}
+                    {topEstados.length > 0 && (
+                        <View style={{ marginTop: 15, paddingTop: 10, borderTopWidth: 0.5, borderColor: '#546e7a' }}>
+                            <Text style={{ color: '#cfd8dc', fontSize: 11, fontWeight: 'bold', marginBottom: 8 }}>Top Estados Productores (Volumen):</Text>
+                            {topEstados.map((item, idx) => (
+                                <View key={idx} style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 }}>
+                                    <Text style={{ color: '#90a4ae', fontSize: 11 }}>{idx + 1}. {item.estado}</Text>
+                                    <Text style={{ color: '#fff', fontSize: 11, fontWeight: 'bold' }}>{formatNum(item.volumen)} Ton</Text>
+                                </View>
+                            ))}
+                        </View>
+                    )}
 
                     {variacionesMultiples.length > 0 && (
                         <View style={styles.multiVarContainer}>
