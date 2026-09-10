@@ -55,14 +55,29 @@ export default function RecordatoriosScreen({ route }) {
     configurarNotificaciones();
     cargarDatosGuardados();
 
-    // Listener 1: Si la app está abierta y llega la notificación
-    const foregroundSubscription = Notifications.addNotificationReceivedListener(notification => {
-      activarPantallaAlarma(notification.request.content.title);
+    const foregroundSubscription =
+      Notifications.addNotificationReceivedListener(notification => {
+      
+        const data = notification.request.content.data || {};
+      
+        if (data.esAlarma === true) {
+          activarPantallaAlarma(
+            notification.request.content.title
+          );
+        }
     });
 
-    // Listener 2: Si la app está en segundo plano y el usuario toca la notificación
-    const responseSubscription = Notifications.addNotificationResponseReceivedListener(response => {
-      activarPantallaAlarma(response.notification.request.content.title);
+    const responseSubscription =
+      Notifications.addNotificationResponseReceivedListener(response => {
+      
+        const data =
+          response.notification.request.content.data || {};
+      
+        if (data.esAlarma === true) {
+          activarPantallaAlarma(
+            response.notification.request.content.title
+          );
+        }
     });
 
     return () => {
@@ -259,13 +274,17 @@ export default function RecordatoriosScreen({ route }) {
     const ahora = new Date();
     const fechaBase = new Date(fecha);
     
-    // 🚨 FIX LÓGICO & UX: Validar que la fecha no solo esté en el futuro, sino que tenga un margen 
-    // mínimo de 1 minuto. Esto evita que la hora expire mientras el usuario oprime el botón.
+    // Alineamos la fecha a los ceros de segundos para una precisión exacta en el minuto
+    fechaBase.setSeconds(0);
+    fechaBase.setMilliseconds(0);
+    
+    // 🚨 FIX LÓGICO & UX: Margen de seguridad estricto.
+    // Garantiza que la hora no expire mientras el usuario oprime el botón de guardar.
     const diffMsInicial = fechaBase.getTime() - ahora.getTime();
-    if (diffMsInicial <= 60000) { 
+    if (diffMsInicial <= 30000) { 
         return Alert.alert(
           "Hora inválida o muy próxima", 
-          "La hora seleccionada ya pasó o está a menos de 1 minuto. Por favor, programa la alarma con al menos 1 minuto de anticipación."
+          "La hora seleccionada ya pasó o está a menos de 30 segundos. Por favor, prográmala más adelante en el futuro."
         );
     }
 
@@ -285,16 +304,28 @@ export default function RecordatoriosScreen({ route }) {
         const triggerDate = new Date(fechaBase.getTime());
         triggerDate.setDate(triggerDate.getDate() + (i * intervaloNum));
         
-        // Bloqueo final de seguridad: si por alguna razón un ciclo cae en el pasado, se omite.
+        // Bloqueo de seguridad: si un ciclo cae en el pasado, se omite de forma silenciosa.
         if (triggerDate.getTime() <= Date.now()) {
           continue;
         }
 
-        // 🚨 FIX NATIVO CRÍTICO: Usar el objeto absoluto 'date' en lugar de 'seconds'.
-        // Esto elimina el bug de parsing nativo que causaba que la alarma sonara al instante.
-        const triggerObj = Platform.OS === 'android' 
-          ? { date: triggerDate, channelId: 'default' } 
-          : { date: triggerDate };
+        // 🚨 FIX NATIVO CRÍTICO: Implementación de 'CalendarTriggerInput'.
+        // Al enviar las variables primitivas (números exactos), anulamos cualquier "Fallback Bug" 
+        // de serialización nativa que causaba que la alarma sonara al instante.
+        const triggerObj = {
+          year: triggerDate.getFullYear(),
+          month: triggerDate.getMonth() + 1, // JS es 0-indexed, Expo y el SO requieren 1-12
+          day: triggerDate.getDate(),
+          hour: triggerDate.getHours(),
+          minute: triggerDate.getMinutes(),
+          second: 0,
+          repeats: false
+        };
+
+        console.log(
+          "Programando alarma para:",
+          triggerDate.toISOString()
+        );
 
         const id = await Notifications.scheduleNotificationAsync({
           content: {
@@ -308,6 +339,8 @@ export default function RecordatoriosScreen({ route }) {
           },
           trigger: triggerObj,
         });
+
+        console.log("Notification ID:", id);
         
         notificationIds.push(id);
       }

@@ -215,12 +215,13 @@ useEffect(() => {
   const consultarBaseDatos = async () => {
     if (metricasSeleccionadas.length === 0) return Alert.alert("Error", "Selecciona al menos una métrica.");
     
-    // 🚨 FIX LÓGICO: Detectar la nueva métrica masiva
     const esBusquedaNacionalMasiva = filtros.estado.length === 0 || filtros.estado.includes('Nacional') || filtros.estado.includes('Todos los estados');
-    if (filtros.anio.length > 10 && filtros.cultivo.length === 0 && esBusquedaNacionalMasiva) {
+    
+    // 🚨 FIX LÓGICO: Protección de memoria. Si buscan a nivel masivo, DEBEN elegir un cultivo.
+    if (filtros.cultivo.length === 0 && esBusquedaNacionalMasiva) {
         return Alert.alert(
             "Consulta Demasiado Amplia", 
-            "Estás intentando analizar demasiados años a nivel nacional. Por favor, selecciona un Cultivo o Estado específico para no sobrecargar el procesamiento."
+            "Para procesar 'Todos los estados', es obligatorio seleccionar al menos un Cultivo específico para evitar saturación de memoria."
         );
     }
 
@@ -229,58 +230,80 @@ useEffect(() => {
     setOpenMenu(null);
 
     try {
-      // 🚨 FIX: Purga los comodines analíticos antes de consultar Supabase
-      const estadosReales = filtros.estado.filter(e => e !== 'Nacional' && e !== 'Todos los estados');
-      const chunkSize = 3; 
-      let resultadosPorAnio = [];
+        // 🚨 FIX NATIVO: Evitar la restricción 'max-rows' (1,000 filas) de Supabase.
+        // En lugar de fraccionar años, fragmentamos los 32 estados en pequeños bloques.
+        // Así garantizamos la descarga total de los 31 estados y la CDMX.
+        const todosLosEstadosRaw = ESTADOS_MX.filter(e => e !== 'Nacional' && e !== 'Todos los estados');
+        
+        const estadosParaConsultar = (filtros.estado.includes('Todos los estados') || filtros.estado.length === 0) 
+            ? todosLosEstadosRaw 
+            : filtros.estado.filter(e => e !== 'Nacional');
 
-      for (let i = 0; i < filtros.anio.length; i += chunkSize) {
-          const chunk = filtros.anio.slice(i, i + chunkSize);
-          const promesasConsulta = chunk.map(async (anioFiltro) => {
-              let query = supabase.from('produccion_agricola')
-              .select('anio, nomestado, nommunicipio, nomcultivo, nomcicloproductivo, nommodalidad, valorproduccion, sembrada, siniestrada, volumenproduccion, cosechada, preciomediorural');
-              
-              query = query.eq('anio', parseInt(anioFiltro));
+        const chunkSize = 4; // 4 estados por petición (mantiene el límite seguro de la BD)
+        const stateChunks = [];
+        for (let i = 0; i < estadosParaConsultar.length; i += chunkSize) {
+            stateChunks.push(estadosParaConsultar.slice(i, i + chunkSize));
+        }
 
-              if (filtros.cultivo.length > 0) query = query.in('nomcultivo', filtros.cultivo);
-              
-              // 🚨 FIX: Si es búsqueda masiva, se anula la restricción '.in' para traer todos los estados
-              if (filtros.estado.length > 0 && !esBusquedaNacionalMasiva) {
-                  query = query.in('nomestado', estadosReales);
-              }
+        let dataFinalCombinada = [];
 
-              if (filtros.municipio.length > 0) query = query.in('nommunicipio', filtros.municipio);
-              if (filtros.ciclo.length > 0) query = query.in('nomcicloproductivo', filtros.ciclo);
-              if (filtros.modalidad.length > 0) query = query.in('nommodalidad', filtros.modalidad);
-              
-              const { data, error } = await query.limit(50000); 
-              if (error) throw error;
-              return data || [];
-          });
-          
-          const chunkData = await Promise.all(promesasConsulta);
-          resultadosPorAnio.push(...chunkData);
-      }
-      
-      const dataFinalCombinada = resultadosPorAnio.flat();
+        // Iteramos año por año, lanzando promesas concurrentes por cada grupo de estados
+        for (const anioFiltro of filtros.anio) {
+            const promesasAnio = [];
 
-      if (!dataFinalCombinada || dataFinalCombinada.length === 0) {
-        Alert.alert("Aviso", "No hay datos para esta consulta.");
-        setCargando(false);
-      } else {
-        setTimeout(() => {
-            try {
-                procesarTodo(dataFinalCombinada);
-            } catch (e) {
-                Alert.alert("Error analítico", "Hubo un fallo procesando las métricas.");
-            } finally {
-                setCargando(false);
+            if (estadosParaConsultar.length > 0) {
+                for (const sChunk of stateChunks) {
+                    let query = supabase.from('produccion_agricola')
+                        .select('anio, nomestado, nommunicipio, nomcultivo, nomcicloproductivo, nommodalidad, valorproduccion, sembrada, siniestrada, volumenproduccion, cosechada, preciomediorural');
+                    
+                    query = query.eq('anio', parseInt(anioFiltro));
+                    query = query.in('nomestado', sChunk);
+
+                    if (filtros.cultivo.length > 0) query = query.in('nomcultivo', filtros.cultivo);
+                    if (filtros.municipio.length > 0) query = query.in('nommunicipio', filtros.municipio);
+                    if (filtros.ciclo.length > 0) query = query.in('nomcicloproductivo', filtros.ciclo);
+                    if (filtros.modalidad.length > 0) query = query.in('nommodalidad', filtros.modalidad);
+                    
+                    promesasAnio.push(query.limit(50000).then(({data}) => data || []));
+                }
             }
-        }, 100);
-      }
+
+            // Petición separada para el consolidado Nacional si el usuario lo incluyó
+            if (filtros.estado.includes('Nacional') || filtros.estado.includes('Todos los estados') || filtros.estado.length === 0) {
+                let qNac = supabase.from('produccion_agricola')
+                    .select('anio, nomestado, nommunicipio, nomcultivo, nomcicloproductivo, nommodalidad, valorproduccion, sembrada, siniestrada, volumenproduccion, cosechada, preciomediorural')
+                    .eq('anio', parseInt(anioFiltro))
+                    .eq('nomestado', 'Nacional');
+
+                if (filtros.cultivo.length > 0) qNac = qNac.in('nomcultivo', filtros.cultivo);
+                if (filtros.ciclo.length > 0) qNac = qNac.in('nomcicloproductivo', filtros.ciclo);
+                if (filtros.modalidad.length > 0) qNac = qNac.in('nommodalidad', filtros.modalidad);
+
+                promesasAnio.push(qNac.limit(50000).then(({data}) => data || []));
+            }
+
+            // Esperamos a que todos los bloques de estados de este año terminen
+            const resultadosChunk = await Promise.all(promesasAnio);
+            dataFinalCombinada.push(...resultadosChunk.flat());
+        }
+
+        if (!dataFinalCombinada || dataFinalCombinada.length === 0) {
+            Alert.alert("Aviso", "No hay datos para esta consulta.");
+            setCargando(false);
+        } else {
+            setTimeout(() => {
+                try {
+                    procesarTodo(dataFinalCombinada);
+                } catch (e) {
+                    Alert.alert("Error analítico", "Hubo un fallo procesando las métricas.");
+                } finally {
+                    setCargando(false);
+                }
+            }, 100);
+        }
     } catch (error) {
-      Alert.alert("Error de Red", "No se pudieron obtener los datos. Verifica tu conexión a internet.");
-      setCargando(false);
+        Alert.alert("Error de Red", "No se pudieron obtener los datos. Verifica tu conexión a internet.");
+        setCargando(false);
     }
   };
 
