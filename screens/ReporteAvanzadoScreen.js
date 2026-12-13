@@ -11,9 +11,8 @@ import { supabase } from '../src/services/supabaseClient';
 import { LineChart, BarChart } from "react-native-chart-kit";
 import { Dimensions, useWindowDimensions } from "react-native";
 
-// --- 1. DATOS ESTÁTICOS ---
-// --- 1. DATOS ESTÁTICOS ---
-const ESTADOS_MX = [
+// --- 1. DATOS DE RESPALDO (FALLBACK SI NO HAY RED AL INICIAR) ---
+const ESTADOS_MX_FALLBACK = [
   "Nacional", 
   "Todos los estados",
   "Aguascalientes", "Baja California", "Baja California Sur", "Campeche", 
@@ -25,10 +24,10 @@ const ESTADOS_MX = [
   "Veracruz", "Yucatán", "Zacatecas"
 ];
 
-const ANIOS = Array.from({length: 11}, (_, i) => (2025 - i).toString());
-const CICLOS = ["Otoño-Invierno", "Primavera-Verano", "Perennes"];
-const MODALIDADES = ["Riego", "Temporal"];
-const NIVELES_DESGLOSE = ["Municipal", "Estatal", "Por Cultivo"];
+const ANIOS = Array.from({length: 23}, (_, i) => (2025 - i).toString());
+const CICLOS_FALLBACK = ["Otoño-Invierno", "Primavera-Verano", "Perennes"];
+const MODALIDADES_FALLBACK = ["Riego", "Temporal"];
+const NIVELES_DESGLOSE = ["Municipal", "Estatal", "Por Cultivo", "Por Variedad"];
 
 const METRICAS_DISPONIBLES = [
     { id: 'sembrada', label: 'Sembrada (Ha)', key: 'sembrada' },
@@ -99,7 +98,7 @@ const FiltroAutocomplete = ({
                         {sugerencias.length === 0 ? (
                             <Text style={styles.noResults}>Sin resultados</Text>
                         ) : (
-                            sugerencias.slice(0, 50).map((item, index) => (
+                            sugerencias.slice(0, 60).map((item, index) => (
                                 <TouchableOpacity 
                                     key={`${item}-${index}`}
                                     style={[styles.dropdownItem, isMulti && valor.includes(item) && {backgroundColor: '#e8f5e9'}]} 
@@ -128,6 +127,7 @@ export default function ReporteAvanzadoScreen() {
   const [filtros, setFiltros] = useState({
     anio: ['2025'], 
     cultivo: [],
+    variedad: [],
     estado: [], 
     municipio: [],
     ciclo: [], 
@@ -137,12 +137,20 @@ export default function ReporteAvanzadoScreen() {
   const [metricasSeleccionadas, setMetricasSeleccionadas] = useState(['valor', 'volumen', 'sembrada']);
   const [nivelDesglose, setNivelDesglose] = useState("Por Cultivo");
   
-  // --- NUEVOS ESTADOS DE ORDENAMIENTO ---
+  // --- ESTADOS DE ORDENAMIENTO ---
   const [ordenCriterio, setOrdenCriterio] = useState('Entidad');
   const [ordenDireccion, setOrdenDireccion] = useState('Ascendente');
 
+  // --- CATÁLOGOS NORMALIZADOS ---
+  const [listaEstados, setListaEstados] = useState(ESTADOS_MX_FALLBACK);
+  const [mapaEstadoId, setMapaEstadoId] = useState({});
   const [listaCultivos, setListaCultivos] = useState([]);
+  const [mapaCultivoId, setMapaCultivoId] = useState({});
+  const [listaVariedades, setListaVariedades] = useState([]);
+  const [listaCiclos, setListaCiclos] = useState(CICLOS_FALLBACK);
+  const [listaModalidades, setListaModalidades] = useState(MODALIDADES_FALLBACK);
   const [listaMunicipios, setListaMunicipios] = useState([]);
+
   const [resultados, setResultados] = useState([]); 
   const [resumenGeneral, setResumenGeneral] = useState({ val: 0, vol: 0, sem: 0, cos: 0 });
   const [variacionesMultiples, setVariacionesMultiples] = useState([]);
@@ -150,24 +158,96 @@ export default function ReporteAvanzadoScreen() {
   const [mostrarTabla, setMostrarTabla] = useState(false);
   const [topEstados, setTopEstados] = useState([]);
 
-useEffect(() => {
+  // 1. Cargar catálogos iniciales normalizados (cat_estado, cat_cultivo, cat_ciclo, cat_modalidad)
+  useEffect(() => {
     let isMounted = true;
-    const fetchCultivos = async () => {
+    const fetchCatalogosIniciales = async () => {
       try {
-        const { data, error } = await supabase.from('catalogo_cultivos').select('nomcultivo').limit(5000);
-        if (error) throw error;
-        if (data && isMounted) {
-          const unicos = Array.from(new Set(data.map(item => item.nomcultivo))).filter(Boolean).sort();
-          setListaCultivos(unicos);
+        const [resEst, resCult, resCic, resMod] = await Promise.all([
+          supabase.from('cat_estado').select('idestado, nomestado').order('nomestado', { ascending: true }).limit(100),
+          supabase.from('cat_cultivo').select('idcultivo, nomcultivo').order('nomcultivo', { ascending: true }).limit(5000),
+          supabase.from('cat_ciclo').select('nomciclo').order('nomciclo', { ascending: true }).limit(100),
+          supabase.from('cat_modalidad').select('nommodalidad').order('nommodalidad', { ascending: true }).limit(100),
+        ]);
+
+        if (!isMounted) return;
+
+        if (resEst.data && resEst.data.length > 0) {
+          const mapaEst = {};
+          const nombresEst = [];
+          resEst.data.forEach(e => {
+            if (e.nomestado) {
+              mapaEst[e.nomestado] = e.idestado;
+              nombresEst.push(e.nomestado);
+            }
+          });
+          setMapaEstadoId(mapaEst);
+          setListaEstados(["Nacional", "Todos los estados", ...Array.from(new Set(nombresEst)).sort()]);
+        }
+
+        if (resCult.data && resCult.data.length > 0) {
+          const mapaCult = {};
+          const nombresCult = [];
+          resCult.data.forEach(c => {
+            if (c.nomcultivo) {
+              if (!mapaCult[c.nomcultivo]) mapaCult[c.nomcultivo] = [];
+              mapaCult[c.nomcultivo].push(c.idcultivo);
+              nombresCult.push(c.nomcultivo);
+            }
+          });
+          setMapaCultivoId(mapaCult);
+          setListaCultivos(Array.from(new Set(nombresCult)).sort());
+        }
+
+        if (resCic.data && resCic.data.length > 0) {
+          const unicosCic = Array.from(new Set(resCic.data.map(i => i.nomciclo).filter(Boolean))).sort();
+          if (unicosCic.length > 0) setListaCiclos(unicosCic);
+        }
+
+        if (resMod.data && resMod.data.length > 0) {
+          const unicosMod = Array.from(new Set(resMod.data.map(i => i.nommodalidad).filter(Boolean))).sort();
+          if (unicosMod.length > 0) setListaModalidades(unicosMod);
         }
       } catch (e) {
-        console.warn("Fallo de red al cargar catálogo de cultivos:", e.message);
+        console.warn("Fallo de red al cargar catálogos normalizados:", e.message);
       }
     };
-    fetchCultivos();
+    fetchCatalogosIniciales();
     return () => { isMounted = false; };
   }, []);
 
+  // 2. Cargar catálogo de variedades (cat_variedad) filtrado por cultivo(s) seleccionado(s)
+  useEffect(() => {
+    let isMounted = true;
+    const fetchVariedades = async () => {
+      try {
+        let query = supabase.from('cat_variedad').select('nomvariedad').limit(5000);
+        if (filtros.cultivo.length > 0) {
+          const idsCultivos = filtros.cultivo.flatMap(nombre => mapaCultivoId[nombre] || []);
+          if (idsCultivos.length > 0) {
+            query = query.in('idcultivo', idsCultivos);
+          }
+        }
+        const { data, error } = await query;
+        if (error) throw error;
+        if (data && isMounted) {
+          const unicasVar = Array.from(new Set(data.map(item => item.nomvariedad).filter(Boolean))).sort();
+          setListaVariedades(unicasVar);
+          // Limpiar variedades que ya no pertenezcan al cultivo elegido
+          setFiltros(prev => ({
+            ...prev,
+            variedad: prev.variedad.filter(v => unicasVar.includes(v))
+          }));
+        }
+      } catch (e) {
+        console.warn("Fallo de red al cargar catálogo de variedades:", e.message);
+      }
+    };
+    fetchVariedades();
+    return () => { isMounted = false; };
+  }, [filtros.cultivo, mapaCultivoId]);
+
+  // 3. Cargar catálogo de municipios (cat_municipio) usando idestado de cat_estado
   useEffect(() => {
     let isMounted = true;
     const estadosFiltrados = filtros.estado.filter(e => e !== 'Nacional' && e !== 'Todos los estados');
@@ -181,7 +261,21 @@ useEffect(() => {
 
       const fetchMunicipios = async () => {
         try {
-          const { data, error } = await supabase.from('catalogo_municipios').select('nommunicipio').in('nomestado', estadosFiltrados).limit(5000);
+          const idsEstados = estadosFiltrados
+            .map(nombre => mapaEstadoId[nombre])
+            .filter(id => id !== undefined && id !== null);
+
+          if (idsEstados.length === 0) {
+            if (isMounted) setListaMunicipios([]);
+            return;
+          }
+
+          const { data, error } = await supabase
+            .from('cat_municipio')
+            .select('nommunicipio')
+            .in('idestado', idsEstados)
+            .limit(5000);
+
           if (error) throw error;
           if (data && isMounted) {
             const unicosMun = Array.from(new Set(data.map(item => item.nommunicipio))).filter(Boolean).sort();
@@ -197,31 +291,30 @@ useEffect(() => {
       setFiltros(prev => ({ ...prev, municipio: [] }));
     }
     return () => { isMounted = false; };
-  }, [filtros.estado]);
+  }, [filtros.estado, mapaEstadoId]);
 
   const toggleMetrica = (id) => {
     const isSelected = metricasSeleccionadas.includes(id);
-    
     if (isSelected) {
         const metricaRemovida = METRICAS_DISPONIBLES.find(m => m.id === id);
         if (metricaRemovida && ordenCriterio === metricaRemovida.label) {
             setOrdenCriterio('Entidad');
         }
     }
-    
     setMetricasSeleccionadas(prev => isSelected ? prev.filter(m => m !== id) : [...prev, id]);
   };
 
   const consultarBaseDatos = async () => {
     if (metricasSeleccionadas.length === 0) return Alert.alert("Error", "Selecciona al menos una métrica.");
+    if (filtros.anio.length === 0) return Alert.alert("Error", "Selecciona al menos un año.");
     
     const esBusquedaNacionalMasiva = filtros.estado.length === 0 || filtros.estado.includes('Nacional') || filtros.estado.includes('Todos los estados');
     
-    // 🚨 FIX LÓGICO: Protección de memoria. Si buscan a nivel masivo, DEBEN elegir un cultivo.
-    if (filtros.cultivo.length === 0 && esBusquedaNacionalMasiva) {
+    // Protección de memoria: si buscan a nivel masivo, deben elegir al menos un Cultivo o Variedad
+    if (filtros.cultivo.length === 0 && filtros.variedad.length === 0 && esBusquedaNacionalMasiva) {
         return Alert.alert(
             "Consulta Demasiado Amplia", 
-            "Para procesar 'Todos los estados', es obligatorio seleccionar al menos un Cultivo específico para evitar saturación de memoria."
+            "Para procesar 'Todos los estados' o 'Nacional', es obligatorio seleccionar al menos un Cultivo o Variedad específica para evitar saturación de memoria."
         );
     }
 
@@ -230,16 +323,17 @@ useEffect(() => {
     setOpenMenu(null);
 
     try {
-        // 🚨 FIX NATIVO: Evitar la restricción 'max-rows' (1,000 filas) de Supabase.
-        // En lugar de fraccionar años, fragmentamos los 32 estados en pequeños bloques.
-        // Así garantizamos la descarga total de los 31 estados y la CDMX.
-        const todosLosEstadosRaw = ESTADOS_MX.filter(e => e !== 'Nacional' && e !== 'Todos los estados');
+        const todosLosEstadosRaw = listaEstados.filter(e => e !== 'Nacional' && e !== 'Todos los estados');
         
-        const estadosParaConsultar = (filtros.estado.includes('Todos los estados') || filtros.estado.length === 0) 
+        const estadosParaConsultar = (
+            filtros.estado.includes('Todos los estados') || 
+            filtros.estado.includes('Nacional') || 
+            filtros.estado.length === 0
+        ) 
             ? todosLosEstadosRaw 
             : filtros.estado.filter(e => e !== 'Nacional');
 
-        const chunkSize = 4; // 4 estados por petición (mantiene el límite seguro de la BD)
+        const chunkSize = 4; // 4 estados por petición para evitar el límite max-rows de PostgREST
         const stateChunks = [];
         for (let i = 0; i < estadosParaConsultar.length; i += chunkSize) {
             stateChunks.push(estadosParaConsultar.slice(i, i + chunkSize));
@@ -247,42 +341,29 @@ useEffect(() => {
 
         let dataFinalCombinada = [];
 
-        // Iteramos año por año, lanzando promesas concurrentes por cada grupo de estados
         for (const anioFiltro of filtros.anio) {
             const promesasAnio = [];
 
-            if (estadosParaConsultar.length > 0) {
-                for (const sChunk of stateChunks) {
-                    let query = supabase.from('produccion_agricola')
-                        .select('anio, nomestado, nommunicipio, nomcultivo, nomcicloproductivo, nommodalidad, valorproduccion, sembrada, siniestrada, volumenproduccion, cosechada, preciomediorural');
-                    
-                    query = query.eq('anio', parseInt(anioFiltro));
-                    query = query.in('nomestado', sChunk);
+            for (const sChunk of stateChunks) {
+                let query = supabase.from('vw_produccion_agricola')
+                    .select('anio, nomestado, nommunicipio, nomcultivo, nomvariedad, nomcicloproductivo, nommodalidad, nomunidad, valorproduccion, sembrada, siniestrada, volumenproduccion, cosechada, preciomediorural')
+                    .eq('anio', parseInt(anioFiltro, 10))
+                    .in('nomestado', sChunk);
 
-                    if (filtros.cultivo.length > 0) query = query.in('nomcultivo', filtros.cultivo);
-                    if (filtros.municipio.length > 0) query = query.in('nommunicipio', filtros.municipio);
-                    if (filtros.ciclo.length > 0) query = query.in('nomcicloproductivo', filtros.ciclo);
-                    if (filtros.modalidad.length > 0) query = query.in('nommodalidad', filtros.modalidad);
-                    
-                    promesasAnio.push(query.limit(50000).then(({data}) => data || []));
-                }
+                if (filtros.cultivo.length > 0) query = query.in('nomcultivo', filtros.cultivo);
+                if (filtros.variedad.length > 0) query = query.in('nomvariedad', filtros.variedad);
+                if (filtros.municipio.length > 0) query = query.in('nommunicipio', filtros.municipio);
+                if (filtros.ciclo.length > 0) query = query.in('nomcicloproductivo', filtros.ciclo);
+                if (filtros.modalidad.length > 0) query = query.in('nommodalidad', filtros.modalidad);
+                
+                promesasAnio.push(
+                    query.limit(50000).then(({ data, error }) => {
+                        if (error) console.warn("Error en chunk:", error.message);
+                        return data || [];
+                    })
+                );
             }
 
-            // Petición separada para el consolidado Nacional si el usuario lo incluyó
-            if (filtros.estado.includes('Nacional') || filtros.estado.includes('Todos los estados') || filtros.estado.length === 0) {
-                let qNac = supabase.from('produccion_agricola')
-                    .select('anio, nomestado, nommunicipio, nomcultivo, nomcicloproductivo, nommodalidad, valorproduccion, sembrada, siniestrada, volumenproduccion, cosechada, preciomediorural')
-                    .eq('anio', parseInt(anioFiltro))
-                    .eq('nomestado', 'Nacional');
-
-                if (filtros.cultivo.length > 0) qNac = qNac.in('nomcultivo', filtros.cultivo);
-                if (filtros.ciclo.length > 0) qNac = qNac.in('nomcicloproductivo', filtros.ciclo);
-                if (filtros.modalidad.length > 0) qNac = qNac.in('nommodalidad', filtros.modalidad);
-
-                promesasAnio.push(qNac.limit(50000).then(({data}) => data || []));
-            }
-
-            // Esperamos a que todos los bloques de estados de este año terminen
             const resultadosChunk = await Promise.all(promesasAnio);
             dataFinalCombinada.push(...resultadosChunk.flat());
         }
@@ -307,202 +388,229 @@ useEffect(() => {
     }
   };
 
-const procesarTodo = (data) => {
-  const keyField = nivelDesglose === "Estatal" ? 'nomestado' : 
-                   nivelDesglose === "Por Cultivo" ? 'nomcultivo' : 'nommunicipio';
-  const anioMasReciente = Math.max(...filtros.anio.map(Number));
+  const procesarTodo = (data) => {
+    const totals = { val: 0, vol: 0, sem: 0, cos: 0 };
+    const grouped = {};
 
-  const totals = { val: 0, vol: 0, sem: 0, cos: 0 };
-  const grouped = {};
+    // Detectar si existen múltiples cultivos, variedades o unidades para NO mezclarlos nunca
+    const cultivosEnData = new Set(data.map(d => d.nomcultivo || "Sin Cultivo"));
+    const unidadesEnData = new Set(data.map(d => d.nomunidad || "").filter(Boolean));
+    const hayMultiCultivo = cultivosEnData.size > 1;
+    const hayMultiUnidad = unidadesEnData.size > 1;
+    const desglosarVariedad = nivelDesglose === "Por Variedad" || filtros.variedad.length > 0;
 
-  const initGroup = (id, entity, anio) => {
-    grouped[id] = { 
-      descripcion: entity,
-      anio: Number(anio),
-      valorproduccion: 0, sembrada: 0, siniestrada: 0, 
-      volumenproduccion: 0, cosechada: 0, 
-      sumPrecio: 0, sumPrecioPonderado: 0, counter: 0 
-    };
-  };
-
-  const addDataToId = (id, item) => {
-    const val = Number(item.valorproduccion) || 0;
-    const sem = Number(item.sembrada) || 0;
-    const sin = Number(item.siniestrada) || 0;
-    const vol = Number(item.volumenproduccion) || 0;
-    const cos = Number(item.cosechada) || 0;
-    const pmr = Number(item.preciomediorural) || 0;
-
-    grouped[id].valorproduccion += val;
-    grouped[id].sembrada += sem;
-    grouped[id].siniestrada += sin;
-    grouped[id].volumenproduccion += vol;
-    grouped[id].cosechada += cos;
-    grouped[id].sumPrecio += pmr;
-    grouped[id].sumPrecioPonderado += (pmr * vol);
-    grouped[id].counter += 1;
-  };
-
-  data.forEach(item => {
-    const year = Number(item.anio);
-    
-    let entity = item[keyField] || "N/A";
-    const estadoItem = item.nomestado || "Sin Estado";
-    const municipioItem = item.nommunicipio || "Sin Municipio";
-    const cultivoItem = item.nomcultivo || "Sin Cultivo";
-    
-    if (nivelDesglose === "Estatal") {
-        entity = estadoItem;
-        if (filtros.cultivo.length > 0) entity += ` - ${cultivoItem}`;
-    } else if (nivelDesglose === "Municipal") {
-        entity = `${municipioItem}, ${estadoItem}`;
-        if (filtros.cultivo.length > 0) entity += ` - ${cultivoItem}`;
-    } else if (nivelDesglose === "Por Cultivo") {
-        entity = cultivoItem;
-        if (filtros.municipio.length > 0) {
-            entity += ` (${municipioItem}, ${estadoItem})`;
-        } else if (filtros.estado.includes('Todos los estados') || (filtros.estado.length > 0 && !filtros.estado.includes('Nacional'))) {
-            // 🚨 FIX BI: Al exigir "Todos los estados", forzamos a concatenar el nombre del estado
-            // para que las 32 entidades no colapsen y se sumen en una sola fila genérica de cultivo.
-            entity += ` (${estadoItem})`;
-        }
-    }
-    
-    const esNacionalVsEstatal = (nivelDesglose === "Estatal" && filtros.estado.includes("Nacional"));
-    const quiereTodosLosEstados = filtros.estado.includes("Todos los estados");
-    const estadosReales = filtros.estado.filter(e => e !== "Nacional" && e !== "Todos los estados");
-    
-    let renderNormalRow = true;
-    if (filtros.estado.length > 0) {
-      if (quiereTodosLosEstados) {
-        renderNormalRow = true; 
-      } else if (esNacionalVsEstatal) {
-        renderNormalRow = estadosReales.length > 0 && estadosReales.includes(item.nomestado);
-      } else {
-        renderNormalRow = filtros.estado.includes("Nacional") || estadosReales.includes(item.nomestado);
-      }
-    }
-
-    if (renderNormalRow) {
-      const id = `${entity}-${year}`;
-      if (!grouped[id]) initGroup(id, entity, year);
-      addDataToId(id, item);
-    }
-
-    if (esNacionalVsEstatal) {
-      const idNac = `Nacional-${year}`;
-      if (!grouped[idNac]) initGroup(idNac, "Nacional", year);
-      addDataToId(idNac, item);
-    }
-  });
-
-  let listaFinal = Object.values(grouped).map(i => {
-    const rend = i.cosechada > 0 ? (i.volumenproduccion / i.cosechada) : 0;
-    const pmr = i.volumenproduccion > 0 
-      ? (i.sumPrecioPonderado / i.volumenproduccion) 
-      : (i.counter > 0 ? (i.sumPrecio / i.counter) : 0);
-
-    return {
-      ...i,
-      rendimiento: Number(rend.toFixed(2)),
-      preciomediorural: Number(pmr.toFixed(2))
-    };
-  });
-
-  listaFinal.sort((a, b) => a.descripcion.localeCompare(b.descripcion) || b.anio - a.anio);
-
-  listaFinal = listaFinal.map((curr, idx, arr) => {
-    const prev = (arr[idx + 1] && arr[idx + 1].descripcion === curr.descripcion) 
-        ? arr[idx + 1] 
-        : undefined;
-
-    const variaciones = {};
-    METRICAS_DISPONIBLES.forEach(mRef => {
-      const key = mRef.key;
-      if (prev && prev[key] && prev[key] > 0) {
-        variaciones[`var_${mRef.id}`] = ((curr[key] - prev[key]) / prev[key]) * 100;
-      } else {
-        variaciones[`var_${mRef.id}`] = null;
-      }
-    });
-    return { ...curr, ...variaciones };
-  });
-
-  const isValidForTotal = (d) => {
-      if (nivelDesglose === "Estatal" && filtros.estado.includes('Nacional')) {
-          return d.descripcion === "Nacional";
-      }
-      return d.descripcion !== "Nacional"; 
-  };
-
-  const aniosReales = Array.from(new Set(listaFinal.map(d => d.anio))).sort((a, b) => a - b);
-  const anioMasRecienteReal = aniosReales.length > 0 ? aniosReales[aniosReales.length - 1] : 0;
-
-  const registrosUltimoAnio = listaFinal.filter(d => d.anio === anioMasRecienteReal && isValidForTotal(d));
-  totals.val = registrosUltimoAnio.reduce((s, c) => s + (Number(c.valorproduccion) || 0), 0);
-  totals.vol = registrosUltimoAnio.reduce((s, c) => s + (Number(c.volumenproduccion) || 0), 0);
-  totals.sem = registrosUltimoAnio.reduce((s, c) => s + (Number(c.sembrada) || 0), 0);
-  totals.cos = registrosUltimoAnio.reduce((s, c) => s + (Number(c.cosechada) || 0), 0);
-
-  // 🚨 NUEVO: Motor analítico para Top 3 Estados Productores
-  const dataUltimoAnio = data.filter(d => Number(d.anio) === anioMasRecienteReal && d.nomestado !== "Nacional");
-  const estadosAgrupados = {};
-  dataUltimoAnio.forEach(d => {
-      const est = d.nomestado || "Desconocido";
-      if(!estadosAgrupados[est]) estadosAgrupados[est] = 0;
-      estadosAgrupados[est] += (Number(d.volumenproduccion) || 0);
-  });
-  const top3Estados = Object.keys(estadosAgrupados)
-      .map(est => ({ estado: est, volumen: estadosAgrupados[est] }))
-      .sort((a, b) => b.volumen - a.volumen)
-      .slice(0, 3);
-  setTopEstados(top3Estados);
-
-  if (aniosReales.length > 1) {
-    const anioIni = aniosReales[0];
-    const anioFin = aniosReales[aniosReales.length - 1];
-
-    const nuevasVariaciones = metricasSeleccionadas.map(mId => {
-      const metricaRef = METRICAS_DISPONIBLES.find(x => x.id === mId);
-      
-      const getT = (anioBusqueda) => {
-        const f = listaFinal.filter(d => d.anio === anioBusqueda && isValidForTotal(d));
-        return {
-          v: f.reduce((s, c) => s + (Number(c[metricaRef.key]) || 0), 0),
-          vol: f.reduce((s, c) => s + (Number(c.volumenproduccion) || 0), 0),
-          cos: f.reduce((s, c) => s + (Number(c.cosechada) || 0), 0),
-          sumPMR: f.reduce((s, c) => s + ((Number(c.preciomediorural) || 0) * (Number(c.volumenproduccion) || 0)), 0)
-        };
+    const initGroup = (id, entity, anio) => {
+      grouped[id] = { 
+        descripcion: entity,
+        anio: Number(anio),
+        valorproduccion: 0, sembrada: 0, siniestrada: 0, 
+        volumenproduccion: 0, cosechada: 0, 
+        sumPrecio: 0, sumPrecioPonderado: 0, counter: 0 
       };
+    };
 
-      const t1 = getT(anioIni);
-      const t2 = getT(anioFin);
-      let v1 = 0;
-      let v2 = 0;
+    const addDataToId = (id, item) => {
+      const val = Number(item.valorproduccion) || 0;
+      const sem = Number(item.sembrada) || 0;
+      const sin = Number(item.siniestrada) || 0;
+      const vol = Number(item.volumenproduccion) || 0;
+      const cos = Number(item.cosechada) || 0;
+      const pmr = Number(item.preciomediorural) || 0;
 
-      if (mId === 'rendimiento') {
-        v1 = t1.cos > 0 ? (t1.vol / t1.cos) : 0;
-        v2 = t2.cos > 0 ? (t2.vol / t2.cos) : 0;
-      } else if (mId === 'precio') {
-        v1 = t1.vol > 0 ? (t1.sumPMR / t1.vol) : 0;
-        v2 = t2.vol > 0 ? (t2.sumPMR / t2.vol) : 0;
+      grouped[id].valorproduccion += val;
+      grouped[id].sembrada += sem;
+      grouped[id].siniestrada += sin;
+      grouped[id].volumenproduccion += vol;
+      grouped[id].cosechada += cos;
+      grouped[id].sumPrecio += pmr;
+      grouped[id].sumPrecioPonderado += (pmr * vol);
+      grouped[id].counter += 1;
+    };
+
+    data.forEach(item => {
+      const year = Number(item.anio);
+      const estadoItem = item.nomestado || "Sin Estado";
+      const municipioItem = item.nommunicipio || "Sin Municipio";
+      const cultivoItem = item.nomcultivo || "Sin Cultivo";
+      const variedadItem = item.nomvariedad || "Sin Variedad";
+      const unidadItem = item.nomunidad || "";
+
+      // Etiqueta de producto que garantiza NO mezclar cultivos (ej. Maíz grano vs Semilla maíz grano) ni variedades
+      const etiquetaProducto = desglosarVariedad
+        ? `${cultivoItem} [${variedadItem}]`
+        : cultivoItem;
+
+      let entity = "";
+      if (nivelDesglose === "Estatal") {
+          entity = estadoItem;
+          if (filtros.cultivo.length > 0 || hayMultiCultivo || desglosarVariedad) {
+              entity += ` - ${etiquetaProducto}`;
+          }
+      } else if (nivelDesglose === "Municipal") {
+          entity = `${municipioItem}, ${estadoItem}`;
+          if (filtros.cultivo.length > 0 || hayMultiCultivo || desglosarVariedad) {
+              entity += ` - ${etiquetaProducto}`;
+          }
+      } else if (nivelDesglose === "Por Variedad") {
+          entity = `${cultivoItem} [${variedadItem}]`;
+          if (filtros.municipio.length > 0) {
+              entity += ` (${municipioItem}, ${estadoItem})`;
+          } else if (filtros.estado.includes('Todos los estados') || (filtros.estado.length > 0 && !filtros.estado.includes('Nacional'))) {
+              entity += ` (${estadoItem})`;
+          }
       } else {
-        v1 = t1.v;
-        v2 = t2.v;
+          // "Por Cultivo"
+          entity = etiquetaProducto;
+          if (filtros.municipio.length > 0) {
+              entity += ` (${municipioItem}, ${estadoItem})`;
+          } else if (filtros.estado.includes('Todos los estados') || (filtros.estado.length > 0 && !filtros.estado.includes('Nacional'))) {
+              entity += ` (${estadoItem})`;
+          }
       }
 
-      const porcentajeVar = v1 > 0 ? ((v2 - v1) / v1) * 100 : (v2 > 0 ? 100 : 0);
-      return { label: metricaRef.label, p: porcentajeVar, i: anioIni, f: anioFin };
-    });
-    setVariacionesMultiples(nuevasVariaciones);
-  } else {
-    setVariacionesMultiples([]);
-  }
+      // Evitar sumar unidades incompatibles (ej. toneladas con plantas o m²)
+      if (hayMultiUnidad && unidadItem) {
+          entity += ` (${unidadItem})`;
+      }
 
-  setResumenGeneral(totals);
-  setResultados(listaFinal);
-  setMostrarTabla(true);
-};
+      const esNacionalVsEstatal = (nivelDesglose === "Estatal" && filtros.estado.includes("Nacional"));
+      const quiereTodosLosEstados = filtros.estado.includes("Todos los estados");
+      const estadosReales = filtros.estado.filter(e => e !== "Nacional" && e !== "Todos los estados");
+      
+      let renderNormalRow = true;
+      if (filtros.estado.length > 0) {
+        if (quiereTodosLosEstados) {
+          renderNormalRow = true; 
+        } else if (esNacionalVsEstatal) {
+          renderNormalRow = estadosReales.length > 0 && estadosReales.includes(item.nomestado);
+        } else {
+          renderNormalRow = filtros.estado.includes("Nacional") || estadosReales.includes(item.nomestado);
+        }
+      }
+
+      if (renderNormalRow) {
+        const id = `${entity}-${year}`;
+        if (!grouped[id]) initGroup(id, entity, year);
+        addDataToId(id, item);
+      }
+
+      if (esNacionalVsEstatal) {
+        let entityNac = "Nacional";
+        if (hayMultiCultivo || desglosarVariedad) entityNac += ` - ${etiquetaProducto}`;
+        if (hayMultiUnidad && unidadItem) entityNac += ` (${unidadItem})`;
+        const idNac = `${entityNac}-${year}`;
+        if (!grouped[idNac]) initGroup(idNac, entityNac, year);
+        addDataToId(idNac, item);
+      }
+    });
+
+    let listaFinal = Object.values(grouped).map(i => {
+      const rend = i.cosechada > 0 ? (i.volumenproduccion / i.cosechada) : 0;
+      const pmr = i.volumenproduccion > 0 
+        ? (i.sumPrecioPonderado / i.volumenproduccion) 
+        : (i.counter > 0 ? (i.sumPrecio / i.counter) : 0);
+
+      return {
+        ...i,
+        rendimiento: Number(rend.toFixed(2)),
+        preciomediorural: Number(pmr.toFixed(2))
+      };
+    });
+
+    listaFinal.sort((a, b) => a.descripcion.localeCompare(b.descripcion) || b.anio - a.anio);
+
+    listaFinal = listaFinal.map((curr, idx, arr) => {
+      const prev = (arr[idx + 1] && arr[idx + 1].descripcion === curr.descripcion) 
+          ? arr[idx + 1] 
+          : undefined;
+
+      const variaciones = {};
+      METRICAS_DISPONIBLES.forEach(mRef => {
+        const key = mRef.key;
+        if (prev && prev[key] && prev[key] > 0) {
+          variaciones[`var_${mRef.id}`] = ((curr[key] - prev[key]) / prev[key]) * 100;
+        } else {
+          variaciones[`var_${mRef.id}`] = null;
+        }
+      });
+      return { ...curr, ...variaciones };
+    });
+
+    const isValidForTotal = (d) => {
+        if (nivelDesglose === "Estatal" && filtros.estado.includes('Nacional')) {
+            return d.descripcion.startsWith("Nacional");
+        }
+        return !d.descripcion.startsWith("Nacional"); 
+    };
+
+    const aniosReales = Array.from(new Set(listaFinal.map(d => d.anio))).sort((a, b) => a - b);
+    const anioMasRecienteReal = aniosReales.length > 0 ? aniosReales[aniosReales.length - 1] : 0;
+
+    const registrosUltimoAnio = listaFinal.filter(d => d.anio === anioMasRecienteReal && isValidForTotal(d));
+    totals.val = registrosUltimoAnio.reduce((s, c) => s + (Number(c.valorproduccion) || 0), 0);
+    totals.vol = registrosUltimoAnio.reduce((s, c) => s + (Number(c.volumenproduccion) || 0), 0);
+    totals.sem = registrosUltimoAnio.reduce((s, c) => s + (Number(c.sembrada) || 0), 0);
+    totals.cos = registrosUltimoAnio.reduce((s, c) => s + (Number(c.cosechada) || 0), 0);
+
+    // Motor analítico para Top 3 Estados Productores
+    const dataUltimoAnio = data.filter(d => Number(d.anio) === anioMasRecienteReal && d.nomestado !== "Nacional");
+    const estadosAgrupados = {};
+    dataUltimoAnio.forEach(d => {
+        const est = d.nomestado || "Desconocido";
+        if (!estadosAgrupados[est]) estadosAgrupados[est] = 0;
+        estadosAgrupados[est] += (Number(d.volumenproduccion) || 0);
+    });
+    const top3Estados = Object.keys(estadosAgrupados)
+        .map(est => ({ estado: est, volumen: estadosAgrupados[est] }))
+        .sort((a, b) => b.volumen - a.volumen)
+        .slice(0, 3);
+    setTopEstados(top3Estados);
+
+    if (aniosReales.length > 1) {
+      const anioIni = aniosReales[0];
+      const anioFin = aniosReales[aniosReales.length - 1];
+
+      const nuevasVariaciones = metricasSeleccionadas.map(mId => {
+        const metricaRef = METRICAS_DISPONIBLES.find(x => x.id === mId);
+        
+        const getT = (anioBusqueda) => {
+          const f = listaFinal.filter(d => d.anio === anioBusqueda && isValidForTotal(d));
+          return {
+            v: f.reduce((s, c) => s + (Number(c[metricaRef.key]) || 0), 0),
+            vol: f.reduce((s, c) => s + (Number(c.volumenproduccion) || 0), 0),
+            cos: f.reduce((s, c) => s + (Number(c.cosechada) || 0), 0),
+            sumPMR: f.reduce((s, c) => s + ((Number(c.preciomediorural) || 0) * (Number(c.volumenproduccion) || 0)), 0)
+          };
+        };
+
+        const t1 = getT(anioIni);
+        const t2 = getT(anioFin);
+        let v1 = 0;
+        let v2 = 0;
+
+        if (mId === 'rendimiento') {
+          v1 = t1.cos > 0 ? (t1.vol / t1.cos) : 0;
+          v2 = t2.cos > 0 ? (t2.vol / t2.cos) : 0;
+        } else if (mId === 'precio') {
+          v1 = t1.vol > 0 ? (t1.sumPMR / t1.vol) : 0;
+          v2 = t2.vol > 0 ? (t2.sumPMR / t2.vol) : 0;
+        } else {
+          v1 = t1.v;
+          v2 = t2.v;
+        }
+
+        const porcentajeVar = v1 > 0 ? ((v2 - v1) / v1) * 100 : (v2 > 0 ? 100 : 0);
+        return { label: metricaRef.label, p: porcentajeVar, i: anioIni, f: anioFin };
+      });
+      setVariacionesMultiples(nuevasVariaciones);
+    } else {
+      setVariacionesMultiples([]);
+    }
+
+    setResumenGeneral(totals);
+    setResultados(listaFinal);
+    setMostrarTabla(true);
+  };
 
   const formatMoney = (n) => '$' + Math.round(n || 0).toLocaleString('es-MX');
   const formatNum = (n) => (n || 0).toLocaleString('es-MX', { maximumFractionDigits: 1 });
@@ -539,9 +647,9 @@ const procesarTodo = (data) => {
   const datosGrafica = React.useMemo(() => {
     if (!resultados || resultados.length === 0) return null;
     
-    // Agrupamos la sumatoria nacional/estatal sin importar el desglose de la tabla
     const agrupado = {};
     resultados.forEach(r => {
+        if (nivelDesglose === "Estatal" && filtros.estado.includes('Nacional') && !r.descripcion.startsWith("Nacional")) return;
         if (!agrupado[r.anio]) agrupado[r.anio] = { sem: 0, cos: 0, vol: 0, val: 0 };
         agrupado[r.anio].sem += (r.sembrada || 0);
         agrupado[r.anio].cos += (r.cosechada || 0);
@@ -557,7 +665,7 @@ const procesarTodo = (data) => {
         volumen: anios.map(a => agrupado[a].vol),
         valor: anios.map(a => agrupado[a].val)
     };
-  }, [resultados]);
+  }, [resultados, nivelDesglose, filtros.estado]);
 
   const handlePDF = async () => {
     try {
@@ -587,7 +695,6 @@ const procesarTodo = (data) => {
               ${metricasSeleccionadas.map(m => {
                   const key = METRICAS_DISPONIBLES.find(x=>x.id===m).key;
                   const v = r[`var_${m}`];
-                  // 🚨 FIX: Verificación abstracta != null
                   return `
                     <td style="padding:5px; border:1px solid #ccc; text-align:right;">${formatNum(r[key])}</td>
                     <td style="padding:5px; border:1px solid #ccc; text-align:right;">${v != null ? v.toFixed(1)+'%' : '-'}</td>
@@ -609,11 +716,10 @@ const procesarTodo = (data) => {
         const cabecera = `${nivelDesglose},Año,${metricasSeleccionadas.map(m => `${METRICAS_DISPONIBLES.find(x=>x.id===m).label},Variación %`).join(',')}\n`;
         
         const filasCsv = datosOrdenados.map(r => {
-            let fila = `"${r.descripcion}",${r.anio}`;
+            let fila = `"${r.descripcion.replace(/"/g, '""')}",${r.anio}`;
             metricasSeleccionadas.forEach(m => {
                 const key = METRICAS_DISPONIBLES.find(x=>x.id===m).key;
                 const v = r[`var_${m}`];
-                // 🚨 FIX: Verificación abstracta != null
                 fila += `,${r[key] ?? 0},${v != null ? v.toFixed(2) : ''}`;
             });
             return fila;
@@ -630,7 +736,7 @@ const procesarTodo = (data) => {
 
   const renderCabeceraTabla = () => (
     <View style={[styles.tableRow, styles.tableHeader]}>
-        <Text style={[styles.cellHeader, {width: 130}]}>{nivelDesglose}</Text>
+        <Text style={[styles.cellHeader, {width: 160}]}>{nivelDesglose}</Text>
         <Text style={[styles.cellHeader, {width: 50}]}>Año</Text>
         {metricasSeleccionadas.map(mId => (
             <React.Fragment key={mId}>
@@ -645,7 +751,7 @@ const procesarTodo = (data) => {
 
   const renderFilaTabla = ({ item, index }) => (
     <View style={[styles.tableRow, {backgroundColor: index % 2 === 0 ? '#fff' : '#f9f9f9'}]}>
-        <Text style={[styles.cell, {width: 130}]} numberOfLines={1}>{item.descripcion}</Text>
+        <Text style={[styles.cell, {width: 160}]} numberOfLines={2}>{item.descripcion}</Text>
         <Text style={[styles.cell, {width: 50}]}>{item.anio}</Text>
         {metricasSeleccionadas.map(mId => {
             const key = METRICAS_DISPONIBLES.find(m => m.id === mId).key;
@@ -655,7 +761,6 @@ const procesarTodo = (data) => {
                     <Text style={[styles.cell, {width: 100, textAlign: 'right'}]}>
                         {mId === 'valor' || mId === 'precio' ? formatMoney(item[key]) : formatNum(item[key])}
                     </Text>
-                    {/* 🚨 FIX: Verificación abstracta != null evita crasheos por undefined */}
                     <Text style={[styles.cell, {width: 70, textAlign: 'right', fontWeight: 'bold', color: varVal >= 0 ? '#2E7D32' : '#D32F2F'}]}>
                         {varVal != null ? `${varVal > 0 ? '+' : ''}${varVal.toFixed(1)}%` : '-'}
                     </Text>
@@ -686,22 +791,35 @@ const procesarTodo = (data) => {
 
           <View style={styles.row}>
              <View style={{flex: 1, marginRight: 5}}>
-                <FiltroAutocomplete id="anio" label="Años" valor={filtros.anio} setValor={(v) => setFiltros({...filtros, anio: v})} opciones={ANIOS} isMulti={true} zIndex={100} openMenu={openMenu} setOpenMenu={setOpenMenu} />
+                <FiltroAutocomplete id="anio" label="Años" valor={filtros.anio} setValor={(v) => setFiltros({...filtros, anio: v})} opciones={ANIOS} isMulti={true} zIndex={110} openMenu={openMenu} setOpenMenu={setOpenMenu} />
              </View>
              <View style={{flex: 1.2, marginLeft: 5}}>
-                <FiltroAutocomplete id="cultivo" label="Cultivo" valor={filtros.cultivo} setValor={(v) => setFiltros({...filtros, cultivo: v})} opciones={listaCultivos} isMulti={true} zIndex={100} openMenu={openMenu} setOpenMenu={setOpenMenu} />
+                <FiltroAutocomplete id="cultivo" label="Cultivo(s)" valor={filtros.cultivo} setValor={(v) => setFiltros({...filtros, cultivo: v})} opciones={listaCultivos} isMulti={true} zIndex={110} openMenu={openMenu} setOpenMenu={setOpenMenu} />
              </View>
           </View>
 
-          <FiltroAutocomplete id="estado" label="Estado(s)" valor={filtros.estado} setValor={(v) => setFiltros({...filtros, estado: v})} opciones={ESTADOS_MX} isMulti={true} zIndex={90} openMenu={openMenu} setOpenMenu={setOpenMenu} />
+          <FiltroAutocomplete 
+            id="variedad" 
+            label="Variedad(es)" 
+            valor={filtros.variedad} 
+            setValor={(v) => setFiltros({...filtros, variedad: v})} 
+            opciones={listaVariedades} 
+            isMulti={true} 
+            zIndex={100} 
+            placeholder={filtros.cultivo.length > 0 ? "Filtrar variedad del cultivo..." : "Todas las variedades..."}
+            openMenu={openMenu} 
+            setOpenMenu={setOpenMenu} 
+          />
+
+          <FiltroAutocomplete id="estado" label="Estado(s)" valor={filtros.estado} setValor={(v) => setFiltros({...filtros, estado: v})} opciones={listaEstados} isMulti={true} zIndex={90} openMenu={openMenu} setOpenMenu={setOpenMenu} />
           <FiltroAutocomplete id="municipio" label="Municipio(s)" valor={filtros.municipio} setValor={(t) => setFiltros({...filtros, municipio: t})} opciones={listaMunicipios} isMulti={true} zIndex={80} openMenu={openMenu} setOpenMenu={setOpenMenu} />
           
           <View style={styles.row}>
              <View style={{flex: 1, marginRight: 5}}>
-                <FiltroAutocomplete id="ciclo" label="Ciclo" valor={filtros.ciclo} setValor={(v) => setFiltros({...filtros, ciclo: v})} opciones={CICLOS} isMulti={true} zIndex={70} openMenu={openMenu} setOpenMenu={setOpenMenu} />
+                <FiltroAutocomplete id="ciclo" label="Ciclo" valor={filtros.ciclo} setValor={(v) => setFiltros({...filtros, ciclo: v})} opciones={listaCiclos} isMulti={true} zIndex={70} openMenu={openMenu} setOpenMenu={setOpenMenu} />
              </View>
              <View style={{flex: 1, marginLeft: 5}}>
-                <FiltroAutocomplete id="modalidad" label="Modalidad" valor={filtros.modalidad} setValor={(v) => setFiltros({...filtros, modalidad: v})} opciones={MODALIDADES} isMulti={true} zIndex={70} openMenu={openMenu} setOpenMenu={setOpenMenu} />
+                <FiltroAutocomplete id="modalidad" label="Modalidad" valor={filtros.modalidad} setValor={(v) => setFiltros({...filtros, modalidad: v})} opciones={listaModalidades} isMulti={true} zIndex={70} openMenu={openMenu} setOpenMenu={setOpenMenu} />
              </View>
           </View>
 
@@ -714,7 +832,6 @@ const procesarTodo = (data) => {
             ))}
           </View>
 
-          {/* MENÚS DE ORDENAMIENTO DE DATOS */}
           <Text style={styles.sectionTitle}>3. Ordenar Resultados</Text>
           <View style={styles.row}>
              <View style={{flex: 1, marginRight: 5}}>
@@ -741,7 +858,6 @@ const procesarTodo = (data) => {
                         <View style={styles.summaryItem}><Text style={styles.summaryLabel}>SUP. SEMBRADA</Text><Text style={styles.summaryValue}>{formatNum(resumenGeneral.sem)} Ha</Text></View>
                     </View>
 
-                    {/* 🚨 NUEVA UI: Top Estados Productores */}
                     {topEstados.length > 0 && (
                         <View style={{ marginTop: 15, paddingTop: 10, borderTopWidth: 0.5, borderColor: '#546e7a' }}>
                             <Text style={{ color: '#cfd8dc', fontSize: 11, fontWeight: 'bold', marginBottom: 8 }}>Top Estados Productores (Volumen):</Text>
@@ -785,15 +901,13 @@ const procesarTodo = (data) => {
                                         datasets: [
                                             { data: datosGrafica.sembrada, color: (opacity = 1) => `rgba(46, 125, 50, ${opacity})`, strokeWidth: 3 }, 
                                             { data: datosGrafica.cosechada, color: (opacity = 1) => `rgba(129, 199, 132, ${opacity})`, strokeWidth: 3 },
-                                            // TRUCO MAGISTRAL: Dataset 100% invisible para expandir el eje Y.
-                                            // Cumple la regla: no se ve ningún dato falso, solo los de la base de datos.
                                             { data: datosGrafica.anios.map(() => bottomPaddingLine), withDots: false, color: () => 'rgba(0,0,0,0)', strokeWidth: 0 }
                                         ],
                                         legend: ["Sembrada", "Cosechada"]
                                     }}
                                     width={Math.max(screenWidth - 30, datosGrafica.anios.length * 60)} 
                                     height={220}
-                                    chartConfig={{ ...chartConfig, fromZero: false }} // ¡Debe ser false!
+                                    chartConfig={{ ...chartConfig, fromZero: false }}
                                     style={{ borderRadius: 16 }}
                                 />
                             </ScrollView>
@@ -809,9 +923,6 @@ const procesarTodo = (data) => {
                                     height={220}
                                     yAxisLabel=""
                                     yAxisSuffix=""
-                                    // NOTA AGRONÓMICA: Un BarChart de volumen DEBE iniciar en 0 (fromZero: true). 
-                                    // Visualmente, si cortas la base de una barra, distorsionas la proporción 
-                                    // real de las toneladas cosechadas.
                                     chartConfig={{ ...chartConfig, fromZero: true, color: (opacity = 1) => `rgba(21, 101, 192, ${opacity})` }} 
                                     style={{ borderRadius: 16 }}
                                 />
@@ -886,7 +997,7 @@ const styles = StyleSheet.create({
   tabContainer: { flexDirection: 'row', backgroundColor: '#f5f5f5', borderRadius: 10, padding: 4, marginBottom: 15 },
   tab: { flex: 1, paddingVertical: 10, alignItems: 'center', borderRadius: 8 },
   tabActive: { backgroundColor: '#fff', elevation: 2 },
-  tabText: { fontSize: 11, color: '#90a4ae', fontWeight: 'bold' },
+  tabText: { fontSize: 10, color: '#90a4ae', fontWeight: 'bold', textAlign: 'center' },
   tabTextActive: { color: '#2E7D32' },
   filterWrapper: { marginBottom: 15, position: 'relative' },
   label: { fontSize: 11, fontWeight: 'bold', color: '#546e7a', marginBottom: 5 },
